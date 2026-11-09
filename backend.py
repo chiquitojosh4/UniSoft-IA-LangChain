@@ -3,7 +3,10 @@ from agno.models.ollama import Ollama
 from agno.os import AgentOS
 from agno.tools.duckduckgo import DuckDuckGoTools
 from agno.run.agent import RunInput
-from agno.db.sqlite import SqliteDb
+from agno.db.postgres import PostgresDb
+from sqlalchemy.engine import URL
+from dotenv import load_dotenv
+import os
 
 from fastapi import Request, HTTPException, UploadFile, File
 from fastapi.responses import JSONResponse
@@ -12,7 +15,8 @@ from pydantic import BaseModel
 from datetime import datetime, timedelta, timezone
 import secrets
 import re
-import sqlite3
+from psycopg import connect
+from psycopg.rows import dict_row
 import uuid
 from pathlib import Path
 
@@ -27,8 +31,20 @@ from autenticacion import crear_usuarios, verificar_usuario
 # BASE DE DATOS DE SESIONES
 # ==========================================
 
-db_sesiones = SqliteDb(
-    db_file="sesiones.db"
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
+url_postgres = URL.create(
+    drivername="postgresql+psycopg",
+    username=os.getenv("PG_USER"),
+    password=os.getenv("PG_PASSWORD"),
+    host=os.getenv("PG_HOST", "localhost"),
+    port=int(os.getenv("PG_PORT", "5432")),
+    database=os.getenv("PG_DATABASE"),
+)
+
+db_sesiones = PostgresDb(
+    db_url=url_postgres.render_as_string(hide_password=False),
+    db_schema="ai",
 )
 
 
@@ -245,14 +261,14 @@ def consultar_base_automaticamente(
         mensaje
     )
 
-    print("\nCONSULTA AUTOMATICA A SQLITE:")
+    print("\nCONSULTA AUTOMATICA A POSTGRESQL:")
     print(resultado_sqlite)
 
     if not resultado_sqlite.startswith(
         "No se encontro informacion relacionada"
     ):
         informacion_adicional.append(
-            "CONOCIMIENTOS DE SQLITE:\n"
+            "CONOCIMIENTOS DE POSTGRESQL:\n"
             f"{resultado_sqlite}"
         )
 
@@ -581,39 +597,35 @@ def cerrar_sesion(request: Request):
 
 
 # ==========================================
-# ARCHIVOS DE ESTUDIANTES (SQLITE)
+# ARCHIVOS DE ESTUDIANTES (POSTGRESQL)
 # ==========================================
 
 CARPETA_UPLOADS = Path(__file__).resolve().parent / "uploads"
 CARPETA_UPLOADS.mkdir(parents=True, exist_ok=True)
-BASE_ARCHIVOS = Path(__file__).resolve().parent / "archivos.db"
 
 
 def conectar_archivos():
-    conexion = sqlite3.connect(str(BASE_ARCHIVOS), timeout=15)
-    conexion.row_factory = sqlite3.Row
-    return conexion
+    """Conecta con la misma base PostgreSQL usada por UniSoft."""
+    return connect(
+        host=os.getenv("PG_HOST", "localhost"),
+        port=int(os.getenv("PG_PORT", "5432")),
+        dbname=os.getenv("PG_DATABASE"),
+        user=os.getenv("PG_USER"),
+        password=os.getenv("PG_PASSWORD"),
+        row_factory=dict_row,
+    )
 
 
 def preparar_tabla_archivos():
+    """Verifica que la tabla previamente migrada exista; no la recrea."""
     with conectar_archivos() as conexion:
-        conexion.execute(
-            """
-            CREATE TABLE IF NOT EXISTS archivos_estudiantes (
-                id TEXT PRIMARY KEY,
-                usuario TEXT NOT NULL,
-                nombre_original TEXT NOT NULL,
-                nombre_guardado TEXT NOT NULL,
-                extension TEXT NOT NULL,
-                tamano INTEGER NOT NULL,
-                fecha_subida TEXT NOT NULL
-            )
-            """
-        )
-        conexion.execute(
-            "CREATE INDEX IF NOT EXISTS idx_archivos_usuario "
-            "ON archivos_estudiantes (usuario)"
-        )
+        with conexion.cursor() as cursor:
+            cursor.execute("SELECT to_regclass('public.archivos_estudiantes') AS tabla")
+            if cursor.fetchone()["tabla"] is None:
+                raise RuntimeError(
+                    "No existe public.archivos_estudiantes en PostgreSQL. "
+                    "Verifica la migracion antes de iniciar UniSoft."
+                )
 
 
 preparar_tabla_archivos()
@@ -663,10 +675,10 @@ async def subir_archivo(request: Request, archivo: UploadFile = File(...)):
         with conectar_archivos() as conexion:
             conexion.execute(
                 """
-                INSERT INTO archivos_estudiantes
+                INSERT INTO public.archivos_estudiantes
                 (id, usuario, nombre_original, nombre_guardado,
                  extension, tamano, fecha_subida)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     identificador, usuario, nombre, nombre_guardado,
@@ -698,8 +710,8 @@ def contenido_archivo(identificador: str, request: Request):
         registro = conexion.execute(
             """
             SELECT nombre_original, nombre_guardado
-            FROM archivos_estudiantes
-            WHERE id = ? AND usuario = ?
+            FROM public.archivos_estudiantes
+            WHERE id = %s AND usuario = %s
             """,
             (identificador, usuario)
         ).fetchone()
