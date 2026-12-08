@@ -7,6 +7,8 @@ from agno.db.postgres import PostgresDb
 from sqlalchemy.engine import URL
 from dotenv import load_dotenv
 import os
+from urllib.parse import urlencode
+from starlette.concurrency import run_in_threadpool
 
 from fastapi import Request, HTTPException, UploadFile, File
 from fastapi.responses import JSONResponse
@@ -14,6 +16,7 @@ from pydantic import BaseModel
 
 from datetime import datetime, timedelta, timezone
 import secrets
+from threading import Lock
 import re
 from psycopg import connect
 from psycopg.rows import dict_row
@@ -396,7 +399,7 @@ agente = Agent(
         "con el desarrollo de sistemas.",
 
         "Prioriza los conocimientos especializados "
-        "de SQLite cuando sean relevantes.",
+        "de PostgreSQL cuando sean relevantes.",
 
         "Cuando recibas resultados de DuckDuckGo, "
         "utilizalos para responder e incluye "
@@ -447,53 +450,69 @@ app = agent_os.get_app()
 # PROTEGER ENDPOINTS DEL AGENTE
 # ==========================================
 
-@app.middleware("http")
-async def proteger_agente(
-    request: Request,
-    call_next
-):
+# Solo se permite la ruta de ejecucion controlada.
+# Se reconstruye el formulario antes de entregarlo a Agno.
+bloqueo_chats = Lock()
+chats_en_ejecucion = set()
 
-    ruta = request.url.path
 
-    if ruta.startswith("/auth/"):
-        return await call_next(request)
+class SeguridadChats:
+    def __init__(self, app):
+        self.app = app
 
-    rutas_protegidas = (
-        "/agents/",
-        "/sessions"
-    )
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        request = Request(scope, receive)
+        ruta = request.url.path.rstrip("/")
+        if ruta.startswith("/agents") or ruta.startswith("/sessions"):
+            sesion_reservada = None
+            try:
+                usuario = usuario_archivos(request)
+                if ruta != "/agents/unisoft-ia/runs" or request.method != "POST":
+                    raise HTTPException(403, "Ruta de Agno no habilitada.")
+                async with request.form() as formulario:
+                    mensaje = formulario.get("message", "")
+                    sesion = formulario.get("session_id", "")
+                    if not isinstance(mensaje, str) or not mensaje.strip():
+                        raise HTTPException(400, "Pregunta vacia.")
+                    if not isinstance(sesion, str):
+                        raise HTTPException(400, "Sesion invalida.")
+                    sesion = sesion or str(uuid.uuid4())
+                    try:
+                        sesion = str(uuid.UUID(sesion))
+                    except ValueError:
+                        raise HTTPException(400, "Sesion invalida.")
+                    with bloqueo_chats:
+                        if sesion in chats_en_ejecucion:
+                            raise HTTPException(409, "Conversacion ocupada.")
+                        chats_en_ejecucion.add(sesion)
+                        sesion_reservada = sesion
+                    await run_in_threadpool(registrar_chat, sesion, usuario, mensaje)
+                    cuerpo = urlencode({"message": mensaje, "session_id": sesion,
+                                        "user_id": usuario, "stream": "true"}).encode()
+                scope = dict(scope)
+                scope["headers"] = [(k,v) for k,v in scope["headers"]
+                                    if k.lower() not in (b"content-type", b"content-length")]
+                scope["headers"] += [(b"content-type", b"application/x-www-form-urlencoded"),
+                                     (b"content-length", str(len(cuerpo)).encode())]
+                entregado = False
+                async def recibir():
+                    nonlocal entregado
+                    if not entregado:
+                        entregado = True
+                        return {"type": "http.request", "body": cuerpo, "more_body": False}
+                    return await receive()
+                return await self.app(scope, recibir, send)
+            except HTTPException as error:
+                return await JSONResponse({"detail": error.detail}, status_code=error.status_code)(scope, receive, send)
+            finally:
+                if sesion_reservada is not None:
+                    with bloqueo_chats:
+                        chats_en_ejecucion.discard(sesion_reservada)
+        return await self.app(scope, receive, send)
 
-    if ruta.startswith(rutas_protegidas):
-
-        autorizacion = request.headers.get(
-            "Authorization", ""
-        )
-
-        if not autorizacion.startswith("Bearer "):
-
-            return JSONResponse(
-                status_code=401,
-                content={
-                    "detail": "Debes iniciar sesion."
-                }
-            )
-
-        token = autorizacion[7:].strip()
-
-        usuario = validar_token(token)
-
-        if usuario is None:
-
-            return JSONResponse(
-                status_code=401,
-                content={
-                    "detail": "Sesion invalida o expirada."
-                }
-            )
-
-        request.state.usuario = usuario
-
-    return await call_next(request)
+app.add_middleware(SeguridadChats)
 
 
 # ==========================================
@@ -735,6 +754,125 @@ def contenido_archivo(identificador: str, request: Request):
         "nombre": registro["nombre_original"],
         "contenido": texto
     }
+
+
+# ==========================================
+# HISTORIAL DE CONVERSACIONES
+# ==========================================
+
+def pregunta_original(texto):
+    texto = texto or ""
+    prefijo = "PREGUNTA ORIGINAL DEL ESTUDIANTE:"
+    while texto.strip().startswith(prefijo):
+        texto = texto.strip()[len(prefijo):].lstrip()
+    return re.split(r"\n\s*(?:DOCUMENTO ADJUNTO|INFORMACION DE CONSULTA|INSTRUCCIONES PARA RESPONDER):", texto, maxsplit=1)[0].strip()
+
+
+def registrar_chat(sesion, usuario, mensaje):
+    titulo = " ".join(pregunta_original(mensaje).split())[:150] or "Nuevo chat"
+    with conectar_archivos() as conexion:
+        # No reclamar sesiones antiguas sin propietario verificado.
+        conexion.execute("""
+            INSERT INTO public.chats_estudiantes (session_id, usuario, titulo)
+            SELECT %s, %s, %s WHERE NOT EXISTS
+                (SELECT 1 FROM ai.agno_sessions WHERE session_id = %s)
+            AND NOT EXISTS (SELECT 1 FROM ai.agno_runs WHERE session_id = %s)
+            ON CONFLICT (session_id) DO NOTHING
+        """, (sesion, usuario, titulo, sesion, sesion))
+        registro = conexion.execute("""
+            UPDATE public.chats_estudiantes SET ultima_actividad = NOW()
+            WHERE session_id = %s AND usuario = %s RETURNING session_id
+        """, (sesion, usuario)).fetchone()
+        if registro is None:
+            raise HTTPException(404, "Conversacion no disponible.")
+
+
+@app.get("/chats")
+def listar_chats(request: Request):
+    usuario = usuario_archivos(request)
+    with conectar_archivos() as conexion:
+        return conexion.execute("""
+            SELECT session_id, titulo, fecha_creacion, ultima_actividad
+            FROM public.chats_estudiantes WHERE usuario = %s
+            ORDER BY ultima_actividad DESC
+        """, (usuario,)).fetchall()
+
+
+@app.get("/chats/{sesion}")
+def recuperar_chat(sesion: str, request: Request):
+    usuario = usuario_archivos(request)
+    with conectar_archivos() as conexion:
+        chat = conexion.execute("""
+            SELECT session_id, titulo FROM public.chats_estudiantes
+            WHERE session_id = %s AND usuario = %s
+        """, (sesion, usuario)).fetchone()
+        if chat is None:
+            raise HTTPException(404, "Conversacion no disponible.")
+        filas = conexion.execute("""
+            SELECT run_data -> 'input' ->> 'input_content' AS pregunta,
+                   run_data ->> 'content' AS respuesta
+            FROM ai.agno_runs WHERE session_id = %s AND user_id = %s
+            AND agent_id = 'unisoft-ia'
+            ORDER BY created_at, run_index NULLS LAST, run_id
+        """, (sesion, usuario)).fetchall()
+    mensajes = []
+    for fila in filas:
+        if fila["pregunta"]:
+            mensajes.append({"role": "user", "content": pregunta_original(fila["pregunta"])})
+        if fila["respuesta"]:
+            mensajes.append({"role": "assistant", "content": fila["respuesta"]})
+    return {**chat, "mensajes": mensajes}
+
+
+@app.delete("/chats/{sesion}")
+def eliminar_chat(sesion: str, request: Request):
+    usuario = usuario_archivos(request)
+    try:
+        sesion = str(uuid.UUID(sesion))
+    except ValueError:
+        raise HTTPException(400, "Sesion invalida.")
+
+    with bloqueo_chats:
+        if sesion in chats_en_ejecucion:
+            raise HTTPException(409, "Conversacion ocupada.")
+        chats_en_ejecucion.add(sesion)
+
+    try:
+        with conectar_archivos() as conexion:
+            chat = conexion.execute("""
+                SELECT session_id FROM public.chats_estudiantes
+                WHERE session_id = %s AND usuario = %s FOR UPDATE
+            """, (sesion, usuario)).fetchone()
+            if chat is None:
+                raise HTTPException(404, "Conversacion no disponible.")
+
+            # No borrar registros de Agno con propietario o agente diferente.
+            for tabla in ("ai.agno_runs", "ai.agno_sessions"):
+                conflicto = conexion.execute(f"""
+                    SELECT 1 FROM {tabla} WHERE session_id = %s
+                    AND (user_id IS DISTINCT FROM %s
+                         OR agent_id IS DISTINCT FROM 'unisoft-ia')
+                    LIMIT 1
+                """, (sesion, usuario)).fetchone()
+                if conflicto:
+                    raise HTTPException(409, "Los datos de la conversacion no coinciden.")
+
+            conexion.execute("""
+                DELETE FROM ai.agno_runs WHERE session_id = %s
+                AND user_id = %s AND agent_id = 'unisoft-ia'
+            """, (sesion, usuario))
+            conexion.execute("""
+                DELETE FROM ai.agno_sessions WHERE session_id = %s
+                AND user_id = %s AND agent_id = 'unisoft-ia'
+            """, (sesion, usuario))
+            conexion.execute("""
+                DELETE FROM public.chats_estudiantes
+                WHERE session_id = %s AND usuario = %s
+            """, (sesion, usuario))
+        return {"mensaje": "Conversacion eliminada correctamente.", "session_id": sesion}
+    finally:
+        with bloqueo_chats:
+            chats_en_ejecucion.discard(sesion)
 
 
 # ==========================================

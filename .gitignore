@@ -33,3 +33,11 @@ dist/
 *.respaldo.*
 *.bak
 * copy.svelte
+# Respaldos adicionales
+backend.respaldo_historial.py
+
+# Archivos de pruebas
+probar_agno_postgres.py
+probar_postgres.py
+prueba_busqueda.py
+unisoft-web/src/routes/api/hola.txt

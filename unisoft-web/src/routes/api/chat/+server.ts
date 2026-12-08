@@ -11,7 +11,6 @@ export const POST: RequestHandler = async ({ request, fetch }) => {
     const mensaje = String(datos.mensaje ?? '').trim();
     const sesion = String(datos.session_id ?? '').trim();
 
-    // Recibir el token desde el encabezado
     const autorizacion = request.headers.get('Authorization');
 
     if (!autorizacion?.startsWith('Bearer ')) {
@@ -32,7 +31,6 @@ export const POST: RequestHandler = async ({ request, fetch }) => {
 
     formulario.append('message', mensaje);
     formulario.append('stream', 'true');
-    formulario.append('user_id', 'estudiante1');
 
     if (sesion) {
       formulario.append('session_id', sesion);
@@ -54,7 +52,11 @@ export const POST: RequestHandler = async ({ request, fetch }) => {
         {
           error: `No se pudo iniciar la respuesta de Agno (${respuesta.status}).`
         },
-        { status: respuesta.status === 401 ? 401 : 502 }
+        {
+          status: [400, 401, 403, 404, 409].includes(respuesta.status)
+            ? respuesta.status
+            : 502
+        }
       );
     }
 

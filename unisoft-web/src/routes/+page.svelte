@@ -1,4 +1,123 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  type Chat = { session_id: string; titulo: string };
+  let historial = $state<Chat[]>([]);
+  let cargandoChat = $state(false);
+  let restaurando = $state(true);
+  let errorHistorial = $state('');
+  let lateralVisible = $state(true);
+  const clave = 'unisoft_sesion';
+  let menuChat = $state<string | null>(null);
+  let chatPorEliminar = $state<Chat | null>(null);
+  let eliminando = $state(false);
+  let errorEliminar = $state('');
+  let dialogoEliminar = $state<HTMLDialogElement>();
+  $effect(() => {
+    if (chatPorEliminar && dialogoEliminar && !dialogoEliminar.open) dialogoEliminar.showModal();
+  });
+
+  function solicitarEliminar(chat: Chat) {
+    if (enviando || cargandoChat || eliminando) return;
+    menuChat = null;
+    errorEliminar = '';
+    chatPorEliminar = chat;
+  }
+
+  function cancelarEliminar() {
+    if (eliminando) return;
+    chatPorEliminar = null;
+    errorEliminar = '';
+  }
+
+  async function eliminarConversacion() {
+    if (!token || !chatPorEliminar || enviando || cargandoChat || eliminando) return;
+    const id = chatPorEliminar.session_id;
+    eliminando = true;
+    errorEliminar = '';
+    try {
+      const r = await fetch(`/api/chats/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (r.status === 401) {
+        eliminando = false;
+        cerrarSesion();
+        return;
+      }
+      if (!r.ok) {
+        const datos = await r.json().catch(() => ({}));
+        throw new Error(datos.detail || datos.error || 'No se pudo eliminar la conversación.');
+      }
+      historial = historial.filter(chat => chat.session_id !== id);
+      chatPorEliminar = null;
+      eliminando = false;
+      if (sessionId === id) nuevaConversacion();
+      await cargarHistorial();
+    } catch (e) {
+      errorEliminar = e instanceof Error ? e.message : 'Error de conexión.';
+    } finally {
+      eliminando = false;
+    }
+  }
+
+  function guardarSesion() {
+    if (token) sessionStorage.setItem(clave, JSON.stringify({ token, usuario, sessionId }));
+  }
+
+  async function cargarHistorial() {
+    if (!token) return false;
+    errorHistorial = '';
+    try {
+      const r = await fetch('/api/chats', { headers: { Authorization: `Bearer ${token}` } });
+      if (r.status === 401) { cerrarSesion(); return false; }
+      if (!r.ok) throw new Error('No se pudo recuperar el historial.');
+      const datos = await r.json();
+      if (!Array.isArray(datos)) throw new Error('Historial inválido.');
+      historial = datos;
+      return true;
+    } catch (e) {
+      errorHistorial = e instanceof Error ? e.message : 'Error de conexión.';
+      return false;
+    }
+  }
+
+  async function abrirChat(id: string) {
+    if (!token || enviando || cargandoChat || eliminando || chatPorEliminar) return;
+    menuChat = null;
+    cargandoChat = true;
+    errorHistorial = '';
+    try {
+      const r = await fetch(`/api/chats/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (r.status === 401) { cerrarSesion(); return; }
+      if (!r.ok) throw new Error('No se pudo abrir la conversación.');
+      const datos = await r.json();
+      if (!Array.isArray(datos.mensajes)) throw new Error('Mensajes inválidos.');
+      conversaciones = datos.mensajes.map((m: { role: string; content: string }): Conversacion => ({ rol: m.role === 'user' ? 'usuario' : 'asistente', texto: m.content }));
+      sessionId = id;
+      mensaje = '';
+      quitarArchivo();
+      estadoAgente = 'Listo para conversar';
+      guardarSesion();
+    } catch (e) {
+      errorHistorial = e instanceof Error ? e.message : 'Error de conexión.';
+    } finally { cargandoChat = false; }
+  }
+
+  onMount(async () => {
+    try {
+      const guardado = JSON.parse(sessionStorage.getItem(clave) || 'null');
+      if (guardado && typeof guardado.token === 'string') {
+        token = guardado.token;
+        usuario = String(guardado.usuario ?? '');
+        if (await cargarHistorial()) {
+          if (historial.some(c => c.session_id === guardado.sessionId)) await abrirChat(guardado.sessionId);
+          else guardarSesion();
+        } else if (token) { token = null; usuario = ''; }
+      }
+    } catch { sessionStorage.removeItem(clave); token = null; }
+    finally { restaurando = false; }
+  });
+
   type Conversacion = {
     rol: 'usuario' | 'asistente';
     texto: string;
@@ -40,6 +159,7 @@
       token = datos.token;
       contrasena = '';
       nuevaConversacion();
+      await cargarHistorial();
     } catch (error) {
       errorLogin = error instanceof Error ? error.message : 'Error de conexión.';
     } finally {
@@ -48,8 +168,14 @@
   }
 
   function cerrarSesion() {
-    if (enviando) return;
+    if (enviando || eliminando) return;
+    menuChat = null;
+    chatPorEliminar = null;
+    errorEliminar = '';
     token = null;
+    historial = [];
+    errorHistorial = '';
+    sessionStorage.removeItem(clave);
     contrasena = '';
     usuario = '';
     nuevaConversacion();
@@ -58,7 +184,7 @@
   let mensaje = $state('');
   let archivoSeleccionado = $state<File | null>(null);
   let errorArchivo = $state('');
-  let selectorArchivo: HTMLInputElement;
+  let selectorArchivo = $state<HTMLInputElement>();
 
   const formatosPermitidos = ['.pdf', '.docx', '.txt', '.py', '.csv'];
   const tamanoMaximo = 5 * 1024 * 1024;
@@ -158,6 +284,7 @@
 
       if (evento.session_id) {
         sessionId = evento.session_id;
+        guardarSesion();
       }
 
       switch (tipo) {
@@ -203,7 +330,8 @@
     const texto = mensaje.trim();
 
     const archivo = archivoSeleccionado;
-    if ((!texto && !archivo) || enviando || !token) return;
+    if ((!texto && !archivo) || enviando || cargandoChat || eliminando || chatPorEliminar || !token) return;
+    menuChat = null;
 
     conversaciones.push({
       rol: 'usuario',
@@ -302,13 +430,16 @@
       estadoAgente = 'Error de conexión';
     } finally {
       enviando = false;
+      await cargarHistorial();
     }
   }
 
   function nuevaConversacion() {
-    if (enviando) return;
+    if (enviando || eliminando || chatPorEliminar) return;
+    menuChat = null;
 
     sessionId = null;
+    guardarSesion();
     mensaje = '';
     quitarArchivo();
     estadoAgente = 'Listo para conversar';
@@ -331,7 +462,9 @@
 </svelte:head>
 
 <div class="aplicacion">
-  {#if !token}
+  {#if restaurando}
+    <main class="pantalla-login">Recuperando sesión...</main>
+  {:else if !token}
     <main class="pantalla-login">
       <form class="tarjeta-login" onsubmit={(evento) => { evento.preventDefault(); iniciarSesion(); }}>
         <div class="logo logo-login">U</div>
@@ -349,6 +482,7 @@
       </form>
     </main>
   {:else}
+  {#if lateralVisible}
   <aside class="barra-lateral">
     <div class="marca">
       <div class="logo">U</div>
@@ -361,25 +495,30 @@
     <button
       class="boton-nuevo"
       onclick={nuevaConversacion}
-      disabled={enviando}
+      disabled={enviando || cargandoChat || eliminando || chatPorEliminar !== null}
     >
-      + Nueva conversación
+      + Nuevo chat
     </button>
 
-    <div class="seccion">
-      <p class="etiqueta">ESPACIO DE TRABAJO</p>
-
-      <div class="elemento activo">
-        💬 Chat académico
-      </div>
-
-      <div class="elemento">
-        📚 Base de conocimientos
-      </div>
-
-      <div class="elemento">
-        🌐 Búsqueda web
-      </div>
+    <div class="seccion historial">
+      <p class="etiqueta">CONVERSACIONES</p>
+      {#each historial as chat (chat.session_id)}
+        <div class="fila-historial">
+          <button class="chat-historial" class:seleccionado={sessionId === chat.session_id}
+            title={chat.titulo} disabled={enviando || cargandoChat || eliminando || chatPorEliminar !== null}
+            onclick={() => abrirChat(chat.session_id)}>{chat.titulo}</button>
+          <button type="button" class="opciones-chat" aria-label={`Opciones de ${chat.titulo}`}
+            aria-expanded={menuChat === chat.session_id}
+            disabled={enviando || cargandoChat || eliminando || chatPorEliminar !== null}
+            onclick={() => menuChat = menuChat === chat.session_id ? null : chat.session_id}>⋯</button>
+        </div>
+        {#if menuChat === chat.session_id}
+          <button type="button" class="opcion-eliminar" onclick={() => solicitarEliminar(chat)}
+            disabled={enviando || cargandoChat || eliminando}>Eliminar</button>
+        {/if}
+      {:else}
+        <p class="sin-chats">No hay conversaciones todavía.</p>
+      {/each}
     </div>
 
     <div class="pie-lateral">
@@ -390,9 +529,11 @@
       </div>
     </div>
   </aside>
+  {/if}
 
   <main class="principal">
     <header class="encabezado">
+      <button class="cerrar-sesion" onclick={() => lateralVisible = !lateralVisible} aria-label="Mostrar u ocultar historial">☰</button>
       <div>
         <h1>Asistente académico</h1>
         <p>
@@ -400,7 +541,7 @@
         </p>
       </div>
 
-      <button class="cerrar-sesion" onclick={cerrarSesion} disabled={enviando}>Cerrar sesión</button>
+      <button class="cerrar-sesion" onclick={cerrarSesion} disabled={enviando || cargandoChat || eliminando || chatPorEliminar !== null}>Cerrar sesión</button>
       <span class="estado">
         <span class="punto"></span>
         Interfaz local
@@ -408,6 +549,8 @@
     </header>
 
     <section class="chat">
+      {#if errorHistorial}<p class="error-archivo" role="alert">{errorHistorial}</p>{/if}
+      {#if cargandoChat}<p>Recuperando conversación...</p>{/if}
       <div class="mensajes">
         {#each conversaciones as conversacion, indice (indice)}
           <div
@@ -448,7 +591,7 @@
         {#if archivoSeleccionado}
           <div class="archivo-adjunto">
             <span>📎 {archivoSeleccionado.name}</span>
-            <button type="button" onclick={quitarArchivo} disabled={enviando} aria-label="Quitar archivo">×</button>
+            <button type="button" onclick={quitarArchivo} disabled={enviando || cargandoChat || eliminando || chatPorEliminar !== null} aria-label="Quitar archivo">×</button>
           </div>
         {/if}
         {#if errorArchivo}
@@ -467,7 +610,7 @@
             accept=".pdf,.docx,.txt,.py,.csv"
             bind:this={selectorArchivo}
             onchange={seleccionarArchivo}
-            disabled={enviando}
+            disabled={enviando || cargandoChat || eliminando || chatPorEliminar !== null}
             class="selector-archivo"
             aria-label="Seleccionar documento"
           />
@@ -475,7 +618,7 @@
             type="button"
             class="boton-adjuntar"
             onclick={() => selectorArchivo?.click()}
-            disabled={enviando}
+            disabled={enviando || cargandoChat || eliminando || chatPorEliminar !== null}
             aria-label="Adjuntar archivo"
             title="Adjuntar PDF, Word, TXT, PY o CSV"
           >📎</button>
@@ -483,12 +626,12 @@
             bind:value={mensaje}
             placeholder="Escribe tu pregunta académica..."
             aria-label="Escribe tu pregunta académica"
-            disabled={enviando}
+            disabled={enviando || cargandoChat || eliminando || chatPorEliminar !== null}
           />
 
           <button
             type="submit"
-            disabled={(!mensaje.trim() && !archivoSeleccionado) || enviando}
+            disabled={(!mensaje.trim() && !archivoSeleccionado) || enviando || cargandoChat || eliminando || chatPorEliminar !== null}
           >
             {enviando ? 'Pensando...' : 'Enviar'}
           </button>
@@ -502,6 +645,18 @@
   </main>
   {/if}
 </div>
+
+{#if chatPorEliminar}
+  <dialog bind:this={dialogoEliminar} class="confirmacion" oncancel={(e) => { e.preventDefault(); cancelarEliminar(); }} aria-labelledby="titulo-eliminar" aria-describedby="detalle-eliminar">
+      <h2 id="titulo-eliminar">¿Eliminar conversación?</h2>
+      <p id="detalle-eliminar">Se eliminará permanentemente «{chatPorEliminar.titulo}». Esta acción no se puede deshacer.</p>
+      {#if errorEliminar}<p class="error-archivo" role="alert">{errorEliminar}</p>{/if}
+      <div class="acciones-confirmacion">
+        <button type="button" class="cancelar-eliminar" onclick={cancelarEliminar} disabled={eliminando}>Cancelar</button>
+        <button type="button" class="confirmar-eliminar" onclick={eliminarConversacion} disabled={eliminando}>{eliminando ? 'Eliminando...' : 'Eliminar'}</button>
+      </div>
+  </dialog>
+{/if}
 
 <style>
   .pantalla-login { min-height: 100vh; flex: 1; display: grid; place-items: center; padding: 24px; background: #f3f6fb; }
@@ -611,19 +766,6 @@
     font-size: 11px;
     letter-spacing: 1px;
     margin-bottom: 16px;
-  }
-
-  .elemento {
-    padding: 13px;
-    border-radius: 9px;
-    color: #b8c6dc;
-    margin-bottom: 6px;
-    font-size: 14px;
-  }
-
-  .elemento.activo {
-    background: #243957;
-    color: white;
   }
 
   .pie-lateral {
@@ -840,23 +982,7 @@
   }
 
   @media (max-width: 700px) {
-    .barra-lateral {
-      width: 75px;
-      padding: 20px 10px;
-    }
-
-    .marca > div:last-child,
-    .boton-nuevo,
-    .seccion,
-    .pie-lateral > div:last-child {
-      display: none;
-    }
-
-    .marca,
-    .pie-lateral {
-      justify-content: center;
-    }
-
+    .barra-lateral { width: 190px; padding: 15px 10px; }
     .encabezado {
       padding: 18px;
     }
@@ -874,4 +1000,28 @@
       padding: 15px;
     }
   }
+  .aplicacion { height: 100dvh; overflow: hidden; }
+  .pantalla-login { overflow: auto; }
+  .barra-lateral { flex-shrink: 0; min-height: 0; gap: 20px; }
+  .historial { flex: 1; min-height: 0; overflow-y: auto; }
+  .chat-historial { display: block; width: 100%; text-align: left; border: 0; border-radius: 8px; padding: 12px; margin-bottom: 5px; background: transparent; color: #dbe5f5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .chat-historial:hover, .chat-historial.seleccionado { background: #243957; color: white; }
+  .chat-historial:disabled { opacity: .65; cursor: not-allowed; }
+  .sin-chats { font-size: 13px; color: #a7b5cd; }
+  .mensajes { min-height: 0; overflow-y: auto; }
+  .zona-inferior { flex-shrink: 0; }
+  .fila-historial { display: flex; align-items: center; gap: 4px; }
+  .fila-historial .chat-historial { flex: 1; min-width: 0; margin-bottom: 0; }
+  .opciones-chat { border: 0; background: transparent; color: #dbe5f5; border-radius: 8px; padding: 6px 9px; cursor: pointer; font-size: 20px; }
+  .opciones-chat:hover { background: #243957; }
+  .opcion-eliminar { display: block; margin: 3px 0 8px auto; padding: 9px 15px; border: 0; border-radius: 8px; background: #243957; color: #fca5a5; cursor: pointer; }
+  .confirmacion::backdrop { background: #101b3280; }
+  .confirmacion { width: min(420px, calc(100% - 40px)); border: 0; color: #1e293b; background: white; border-radius: 16px; padding: 24px; box-shadow: 0 15px 45px #101b3233; }
+  .confirmacion h2 { margin: 0 0 14px; font-size: 20px; }
+  .confirmacion p { line-height: 1.5; overflow-wrap: anywhere; }
+  .acciones-confirmacion { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+  .acciones-confirmacion button { border-radius: 9px; padding: 10px 16px; cursor: pointer; }
+  .cancelar-eliminar { border: 1px solid #dce4ef; background: white; color: #334155; }
+  .confirmar-eliminar { border: 0; background: #b91c1c; color: white; }
+  .acciones-confirmacion button:disabled, .opciones-chat:disabled, .opcion-eliminar:disabled { opacity: .55; cursor: not-allowed; }
 </style>
