@@ -403,7 +403,7 @@
           break;
 
         case 'ModelRequestStarted':
-          estadoAgente = 'Qwen está procesando la pregunta...';
+          estadoAgente = 'Gemini está procesando la pregunta...';
           break;
 
         case 'RunContent':
@@ -633,7 +633,7 @@
       <div class="avatar">E</div>
       <div>
         <strong>{usuario}</strong>
-        <span>Entorno local</span>
+        <span>Entorno en línea</span>
       </div>
     </div>
   </aside>
@@ -652,7 +652,7 @@
       <button class="cerrar-sesion" onclick={cerrarSesion} disabled={enviando || cargandoChat || eliminando || chatPorEliminar !== null || chatPorRenombrar !== null}>Cerrar sesión</button>
       <span class="estado">
         <span class="punto"></span>
-        Interfaz local
+        Interfaz en línea
       </span>
     </header>
 
@@ -750,7 +750,7 @@
         </form>
 
         <p class="aviso">
-          UniSoft IA · LangChain + Ollama + Qwen · Eventos SSE
+          UniSoft IA · LangChain + Gemini · Eventos SSE
         </p>
       </div>
     </section>

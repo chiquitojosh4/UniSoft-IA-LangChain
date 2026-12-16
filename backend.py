@@ -395,6 +395,23 @@ def separar_documento(usuario, mensaje):
     return mensaje[:marca.start()].strip(), archivo_id
 
 
+def convertir_contenido_texto(contenido):
+    if isinstance(contenido, str):
+        return contenido
+
+    partes = []
+    if isinstance(contenido, list):
+        for bloque in contenido:
+            if isinstance(bloque, str):
+                partes.append(bloque)
+            elif isinstance(bloque, dict) and bloque.get("type") == "text":
+                texto = bloque.get("text")
+                if isinstance(texto, str):
+                    partes.append(texto)
+
+    return "".join(partes)
+
+
 def generar_respuesta(usuario, sesion, pregunta, archivo_id):
     try:
         with conectar_db(autocommit=True) as conexion:
@@ -408,9 +425,7 @@ def generar_respuesta(usuario, sesion, pregunta, archivo_id):
                 {"messages": [{"role": "user", "content": entrada}]},
                 config=configuracion_chat(usuario, sesion)
             )
-            respuesta = resultado["messages"][-1].content
-            if not isinstance(respuesta, str):
-                respuesta = "\n".join(b.get("text", "") for b in respuesta if isinstance(b, dict))
+            respuesta = convertir_contenido_texto(resultado["messages"][-1].content)
             if not respuesta.strip():
                 raise ValueError("Respuesta vacia")
             return respuesta
@@ -498,8 +513,8 @@ def recuperar_chat(sesion: str, request: Request):
                     contenido = contenido.removesuffix("\n[El estudiante adjunto un documento. Consulta buscar_documentos para responder sobre el archivo.]")
                     mensajes.append({"role": "user", "content": contenido})
             elif isinstance(mensaje, AIMessage) and not mensaje.tool_calls and mensaje.content:
-                contenido = mensaje.content
-                if isinstance(contenido, str):
+                contenido = convertir_contenido_texto(mensaje.content)
+                if contenido.strip():
                     mensajes.append({"role": "assistant", "content": contenido})
         return {**chat, "mensajes": mensajes}
     finally:
