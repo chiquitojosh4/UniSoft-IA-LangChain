@@ -2,6 +2,40 @@
 import requests
 from bs4 import BeautifulSoup
 
+from urllib.parse import urlparse
+
+
+DOMINIOS_PERMITIDOS = (
+    "scrumguides.org",
+    "www.scrumguides.org",
+    "scrum.org",
+    "www.scrum.org",
+    "python.org",
+    "www.python.org",
+    "docs.python.org",
+    "omg.org",
+    "www.omg.org",
+    "agilemanifesto.org",
+    "www.agilemanifesto.org"
+)
+
+def validar_url(url):
+
+    try:
+
+        datos = urlparse(url)
+
+        return (
+            datos.scheme == "https"
+            and datos.hostname in DOMINIOS_PERMITIDOS
+            and datos.username is None
+            and datos.password is None
+            and datos.port in (None, 443)
+        )
+
+    except ValueError:
+
+        return False
 
 # ==========================================
 # SCRAPING DE PAGINAS WEB
@@ -18,11 +52,12 @@ def extraer_pagina(url: str) -> str:
     print("URL solicitada:", url)
     print("====================================")
 
-    if not url.startswith(("https://", "http://")):
+    if not validar_url(url):
+
         return (
-            "Error: la URL debe comenzar "
-            "con https:// o http://"
-        )
+        "Error: URL no permitida. "
+        "Solo se pueden consultar fuentes autorizadas."
+    )
 
     try:
         respuesta = requests.get(
@@ -33,14 +68,17 @@ def extraer_pagina(url: str) -> str:
             }
         )
 
-        respuesta.raise_for_status()
+        respuesta = requests.get(
+            url,
+            timeout=15,
+            allow_redirects=False,
+            headers={
+                "User-Agent": "Mozilla/5.0"
+            }
+        )
 
-        tipo_contenido = respuesta.headers.get(
-            "Content-Type", ""
-        ).lower()
-
-        if "text/html" not in tipo_contenido:
-            return "Error: la pagina no contiene HTML."
+        if 300 <= respuesta.status_code < 400:
+            return "Error: redireccion no permitida."
 
         soup = BeautifulSoup(
             respuesta.text,

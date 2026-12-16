@@ -1,5 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { marked } from 'marked';
+  import DOMPurify from 'dompurify';
+
+  function convertirMarkdown(texto: string): string {
+    if (typeof window === 'undefined') {
+        return '';
+    }
+
+    return DOMPurify.sanitize(
+        marked.parse(texto, { async: false })
+    );
+}
+
   type Chat = { session_id: string; titulo: string };
   let historial = $state<Chat[]>([]);
   let cargandoChat = $state(false);
@@ -179,7 +192,7 @@
     texto: string;
   };
 
-  type EventoAgno = {
+  type EventoLangChain = {
     event?: string;
     content?: string;
     session_id?: string;
@@ -368,7 +381,7 @@
     if (datos.length === 0) return;
 
     try {
-      const evento = JSON.parse(datos.join('\n')) as EventoAgno;
+      const evento = JSON.parse(datos.join('\n')) as EventoLangChain;
       const tipo = evento.event || nombreEvento;
 
       if (evento.session_id) {
@@ -406,7 +419,7 @@
 
         case 'RunError':
           respuestaActual.texto +=
-            '\nOcurrió un error al generar la respuesta.';
+            '\n' + (evento.content || 'Ocurrió un error al generar la respuesta.');
           estadoAgente = 'Error en el agente';
           break;
       }
@@ -458,7 +471,7 @@
       });
 
       if (!respuesta.ok) {
-        let descripcion = 'No se pudo conectar con Agno.';
+        let descripcion = 'No se pudo conectar con LangChain.';
 
         try {
           const datos = await respuesta.json();
@@ -546,7 +559,7 @@
   <title>UniSoft IA | Asistente Académico</title>
   <meta
     name="description"
-    content="Asistente académico con Agno, SvelteKit y eventos SSE"
+    content="Asistente académico con LangChain, SvelteKit y eventos SSE"
   />
 </svelte:head>
 
@@ -664,7 +677,11 @@
               </strong>
 
               {#if conversacion.texto}
-                <p>{conversacion.texto}</p>
+                {#if conversacion.rol === 'usuario'}
+                  <p>{conversacion.texto}</p>
+                {:else}
+                  <div class="respuesta-markdown">{@html convertirMarkdown(conversacion.texto)}</div>
+                {/if}
               {:else if enviando}
                 <p class="cargando">
                   {estadoAgente}
@@ -733,7 +750,7 @@
         </form>
 
         <p class="aviso">
-          UniSoft IA · Agno + Ollama + Qwen · Eventos SSE
+          UniSoft IA · LangChain + Ollama + Qwen · Eventos SSE
         </p>
       </div>
     </section>
@@ -782,7 +799,6 @@
   .tarjeta-login input { border: 1px solid #dce4ef; border-radius: 9px; padding: 12px; outline-color: #3975ed; }
   .tarjeta-login button { margin-top: 8px; padding: 13px; border: 0; border-radius: 9px; background: #3975ed; color: white; cursor: pointer; }
   .tarjeta-login button:disabled { opacity: .55; cursor: not-allowed; }
-  .tarjeta-login small { color: #94a3b8; text-align: center; }
   .tarjeta-login .error-login { color: #b91c1c; margin: 0; text-align: left; }
   .tarjeta-login .cambiar-modo { background: #eaf1ff; color: #274d8f; }
   .tarjeta-login .aviso-registro { color: #25805b; }
@@ -1140,4 +1156,15 @@
   .cancelar-eliminar { border: 1px solid #dce4ef; background: white; color: #334155; }
   .confirmar-eliminar { border: 0; background: #b91c1c; color: white; }
   .acciones-confirmacion button:disabled, .opciones-chat:disabled, .opcion-eliminar:disabled { opacity: .55; cursor: not-allowed; }
+  .respuesta-markdown { line-height: 1.65; overflow-wrap: anywhere; min-width: 0; }
+  .respuesta-markdown :global(p) { margin: 8px 0; white-space: normal; }
+  .respuesta-markdown :global(h1), .respuesta-markdown :global(h2), .respuesta-markdown :global(h3), .respuesta-markdown :global(h4) { font-size: 1.1em; margin: 14px 0 8px; }
+  .respuesta-markdown :global(ul), .respuesta-markdown :global(ol) { padding-left: 24px; margin: 8px 0; }
+  .respuesta-markdown :global(a) { color: #1d4ed8; text-decoration: underline; }
+  .respuesta-markdown :global(code) { background: #e8eef6; padding: 2px 4px; border-radius: 4px; }
+  .respuesta-markdown :global(pre) { background: #e8eef6; padding: 12px; border-radius: 8px; overflow-x: auto; white-space: pre; }
+  .respuesta-markdown :global(pre code) { padding: 0; background: transparent; }
+  .respuesta-markdown :global(table) { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 10px 0; }
+  .respuesta-markdown :global(th), .respuesta-markdown :global(td) { border: 1px solid #cbd5e1; padding: 8px; text-align: left; }
+  .respuesta-markdown :global(blockquote) { border-left: 3px solid #94a3b8; margin: 8px 0; padding-left: 12px; }
 </style>

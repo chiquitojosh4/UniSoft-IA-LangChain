@@ -41,3 +41,6 @@ probar_agno_postgres.py
 probar_postgres.py
 prueba_busqueda.py
 unisoft-web/src/routes/api/hola.txt
+
+# Pruebas temporales de conexion
+prueba_gemini.py

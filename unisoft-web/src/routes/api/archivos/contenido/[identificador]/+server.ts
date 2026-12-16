@@ -1,8 +1,7 @@
-
+import { BACKEND_URL } from '../../../../../lib/server/config';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
-const AGNO_URL = 'http://127.0.0.1:7777';
 
 export const GET: RequestHandler = async ({
   params,
@@ -29,7 +28,7 @@ export const GET: RequestHandler = async ({
 
   try {
     const respuesta = await fetch(
-      `${AGNO_URL}/archivos/contenido/${encodeURIComponent(identificador)}`,
+      `${BACKEND_URL}/archivos/contenido/${encodeURIComponent(identificador)}`,
       {
         method: 'GET',
         headers: {

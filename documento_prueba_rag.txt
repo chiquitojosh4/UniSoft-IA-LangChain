@@ -1,0 +1,15 @@
+PROYECTO UNIVERSITARIO AURORA
+
+El proyecto Aurora consiste en desarrollar un sistema de gestión de bibliotecas universitarias.
+
+Su código de identificación es UNI-2026-845.
+
+El equipo está formado por cinco desarrolladores y utiliza Scrum como marco de trabajo.
+
+Cada Sprint tiene una duración de dos semanas.
+
+El presupuesto asignado al proyecto es de 3750 dólares.
+
+La base de datos seleccionada es PostgreSQL y el lenguaje de programación principal es Python.
+
+La responsable del proyecto es Andrea Mendoza.

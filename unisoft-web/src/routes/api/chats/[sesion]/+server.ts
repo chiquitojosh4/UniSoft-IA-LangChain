@@ -1,7 +1,7 @@
+import { BACKEND_URL } from '../../../../lib/server/config';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
-const AGNO_URL = 'http://127.0.0.1:7777';
 
 const gestionarChat: RequestHandler = async ({ request, params, fetch }) => {
   try {
@@ -23,7 +23,7 @@ const gestionarChat: RequestHandler = async ({ request, params, fetch }) => {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify({ titulo: datos.titulo.trim() });
     }
-    const respuesta = await fetch(`${AGNO_URL}/chats/${encodeURIComponent(sesion)}`, {
+    const respuesta = await fetch(`${BACKEND_URL}/chats/${encodeURIComponent(sesion)}`, {
       method: request.method, headers, body
     });
     return json(await respuesta.json(), {

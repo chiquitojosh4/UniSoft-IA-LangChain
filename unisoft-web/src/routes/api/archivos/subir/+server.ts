@@ -1,8 +1,7 @@
-
+import { BACKEND_URL } from '../../../../lib/server/config';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
-const AGNO_URL = 'http://127.0.0.1:7777';
 
 export const POST: RequestHandler = async ({ request, fetch }) => {
   const autorizacion = request.headers.get('Authorization');
@@ -25,7 +24,7 @@ export const POST: RequestHandler = async ({ request, fetch }) => {
       );
     }
 
-    const respuesta = await fetch(`${AGNO_URL}/archivos/subir`, {
+    const respuesta = await fetch(`${BACKEND_URL}/archivos/subir`, {
       method: 'POST',
       headers: {
         Authorization: autorizacion

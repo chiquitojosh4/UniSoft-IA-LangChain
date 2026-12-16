@@ -1,8 +1,7 @@
-
+import { BACKEND_URL } from '../../../lib/server/config';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
-const AGNO_URL = 'http://127.0.0.1:7777';
 
 export const GET: RequestHandler = async ({ request, fetch }) => {
   try {
@@ -15,7 +14,7 @@ export const GET: RequestHandler = async ({ request, fetch }) => {
       );
     }
 
-    const respuesta = await fetch(`${AGNO_URL}/chats`, {
+    const respuesta = await fetch(`${BACKEND_URL}/chats`, {
       method: 'GET',
       headers: {
         Authorization: autorizacion
